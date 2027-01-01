@@ -1,0 +1,28 @@
+{
+  "name": "soccer-class",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler d1 migrations apply DB --local && wrangler dev",
+    "check": "tsc --noEmit",
+    "test": "node test/run.mjs",
+    "secret": "node -e \"console.log(require('crypto').randomBytes(32).toString('hex'))\"",
+    "db:migrate": "wrangler d1 migrations apply DB --remote",
+    "db:backup": "wrangler d1 export DB --remote --output=backup.sql",
+    "deploy": "wrangler deploy",
+    "reset-link": "node scripts/reset-link.mjs"
+  },
+  "dependencies": {
+    "hono": "^5.0.7",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261229.1",
+    "typescript": "^7.1.2",
+    "wrangler": "^4.177.0"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

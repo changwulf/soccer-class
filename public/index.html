@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>足球課管理</title>
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#0f4526">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Noto+Sans+TC:wght@400;500;700;900&display=swap">
+<link rel="stylesheet" href="/app.css">
+<script type="module" src="/app.js"></script>
+</head>
+<body>
+
+<div id="gate"><div class="field"><i></i><i></i><i></i></div><form id="gateF" novalidate><p>正在連線</p></form></div>
+
+<div id="app" hidden>
+<header><div class="wrap">
+ <div class="bar"><b id="team">足球課管理</b><span><button data-act="form" data-kind="cfg">通知設定</button><a class="btn" href="#account">帳號</a></span></div>
+ <nav aria-label="主選單"><a href="#overview">總覽</a><a href="#attendance">點名</a><a href="#students">學員</a><a href="#courses">課程</a><a href="#fees">費用</a><a href="#ledger">明細</a></nav>
+</div></header>
+<div id="note" role="status" hidden><div class="wrap"><span id="noteT"></span><button id="noteB" data-act="clear" hidden>清除測試資料</button></div></div>
+
+<main>
+<section id="v-overview" class="wrap" hidden>
+ <div class="top"><div><h1 id="ovT">正在讀取資料</h1><p class="mute" id="ovS" style="margin-top:6px"></p></div><div class="row"><button data-act="form" data-kind="payment">記錄繳費</button><a class="btn pri" href="#attendance">上課點名</a></div></div>
+ <div class="ov"><div><div class="pitch"><i></i><i></i><i></i><i></i><i></i><div id="pitch"></div></div><p class="key" id="key"></p></div><div class="warn" id="warn"></div></div>
+</section>
+
+<section id="v-attendance" class="wrap" hidden>
+ <div class="top"><h1>上課點名</h1></div>
+ <div class="pick"><div><label for="att-date">上課日期</label><input type="date" id="att-date"></div><div><span class="lab">課程</span><div class="chips" id="att-courses"></div></div></div>
+ <p id="att-hint" class="mute" style="margin-top:10px"></p>
+ <div class="tools"><input id="att-q" type="search" placeholder="找學員姓名" aria-label="找學員姓名"><button data-act="att-last">帶入上次名單</button><button data-act="att-clear">全部取消</button></div>
+ <div class="kids" id="att-kids"></div>
+ <div class="save"><div><b id="att-n"></b><p class="mute" id="att-s" style="font-size:14px"></p></div><div class="row"><button class="red" id="att-del" data-act="att-del" hidden>刪除這次上課</button><button class="pri" id="att-save" data-act="att-save">儲存並扣堂</button></div></div>
+ <h2 style="margin-top:34px">上課紀錄</h2><ul class="list" id="att-list"></ul>
+</section>
+
+<section id="v-students" class="wrap" hidden>
+ <div class="top"><h1>學員與家長</h1><div class="row"><button data-act="csv-students">匯出 CSV</button><button class="pri" data-act="form" data-kind="student">新增學員</button></div></div>
+ <div class="tools" style="margin-top:0"><input id="st-q" type="search" placeholder="找學員、家長或電話" aria-label="找學員、家長或電話"><div class="chips" id="st-f"><button data-act="st-f" data-v="on">上課中</button><button data-act="st-f" data-v="off">已停課</button></div></div>
+ <ul class="list" id="st-list"></ul>
+</section>
+
+<section id="v-courses" class="wrap" hidden>
+ <div class="top"><h1>課程清單</h1><button class="pri" data-act="form" data-kind="course">新增課程</button></div>
+ <ul class="list" id="co-list"></ul>
+</section>
+
+<section id="v-fees" class="wrap" hidden>
+ <div class="top"><h1>課程費用</h1><div class="row"><button data-act="form" data-kind="adjust">調整堂數</button><button class="pri" data-act="form" data-kind="payment">記錄繳費</button></div></div>
+ <div class="row" style="justify-content:space-between"><h2>購買方案</h2><button data-act="form" data-kind="plan">新增方案</button></div>
+ <div class="plans" id="pl-list"></div>
+ <div class="row" style="justify-content:space-between"><h2>繳費紀錄</h2><p id="pay-sum" class="mute"></p></div><ul class="list" id="pay-list"></ul>
+</section>
+
+<section id="v-ledger" class="wrap" hidden>
+ <div class="top"><h1>繳費與扣堂明細</h1><button data-act="csv-ledger">匯出 CSV</button></div>
+ <div class="filt"><div><label for="lg-st">學員</label><select id="lg-st"></select></div><div><label for="lg-ty">項目</label><select id="lg-ty"><option value="">全部</option><option value="pay">繳費</option><option value="use">上課扣堂</option><option value="adjust">堂數調整</option></select></div><div><label for="lg-mo">月份</label><input id="lg-mo" type="month"></div></div>
+ <div class="sum" id="lg-sum"></div>
+ <table id="lg"><thead><tr><th>日期</th><th>學員</th><th>項目</th><th class="n">堂數</th><th class="n">金額</th><th class="n">剩餘</th></tr></thead><tbody id="lg-b"></tbody></table>
+ <p id="lg-0" class="none"></p><button id="lg-more" data-act="lg-more" style="margin-bottom:48px">顯示更多</button>
+</section>
+
+<section id="v-account" class="wrap" hidden>
+ <div class="top"><div><h1>帳號</h1><p class="mute" id="ac-me" style="margin-top:6px"></p></div><button data-act="logout">登出</button></div>
+ <div id="ac-admin" hidden>
+  <div class="row" style="justify-content:space-between"><h2>教練帳號</h2><button class="pri" data-act="form" data-kind="coach">新增教練</button></div>
+  <p class="mute" style="margin-top:6px">你在這裡只管理帳號，看不到其他球隊的學員資料。</p>
+  <ul class="list" id="ac-list"></ul>
+ </div>
+ <h2>變更密碼</h2>
+ <form id="pwF" novalidate><input type="text" id="pw-user" autocomplete="username" hidden>
+  <div><label for="pw-current">目前的密碼</label><input id="pw-current" type="password" autocomplete="current-password"></div>
+  <div><label for="pw-next">新密碼</label><input id="pw-next" type="password" autocomplete="new-password"><small>至少 10 個字</small></div>
+  <div><label for="pw-again">再輸入一次新密碼</label><input id="pw-again" type="password" autocomplete="new-password"></div>
+  <p class="err" id="pw-err" role="alert" hidden></p><button class="pri" id="pw-save">更新密碼</button>
+ </form>
+</section>
+</main>
+
+</div>
+
+<dialog id="dlg" aria-labelledby="dlgT"><form id="dlgF" novalidate></form></dialog>
+<div id="toast" role="status" hidden><span id="toastT"></span><button id="toastB" hidden>復原</button></div>
+
+</body>
+</html>

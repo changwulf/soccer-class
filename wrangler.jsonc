@@ -1,0 +1,10 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "soccer-class",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "assets": { "directory": "./public", "run_worker_first": ["/api/*"] },
+  "d1_databases": [{ "binding": "DB", "database_name": "soccer-class", "database_id": "PASTE_DATABASE_ID_HERE", "migrations_dir": "migrations" }],
+  "preview_urls": false,
+  "observability": { "enabled": true }
+}
