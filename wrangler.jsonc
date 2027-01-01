@@ -4,7 +4,7 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-12-01",
   "assets": { "directory": "./public", "run_worker_first": ["/api/*"] },
-  "d1_databases": [{ "binding": "DB", "database_name": "soccer-class", "database_id": "PASTE_DATABASE_ID_HERE", "migrations_dir": "migrations" }],
+  "d1_databases": [{ "binding": "DB", "database_name": "soccer-class", "database_id": "257aead9-5077-413e-af3b-1bf166d0ccaa", "migrations_dir": "migrations" }],
   "preview_urls": false,
   "observability": { "enabled": true }
 }
