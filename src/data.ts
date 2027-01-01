@@ -16,16 +16,22 @@ const on = z.boolean().default(true).transform(Number)
 const money = z.int('金額要是整數').min(0, '金額不能是負數').max(10_000_000, '金額太大')
 
 const course = z.object({ name, weekday: z.int().min(0).max(6), start: time, end: time, place: str(), note: str(500), active: on, test: flag })
-const plan = z.object({ name, lessons: z.int('堂數要是整數').min(1, '堂數至少 1 堂').max(1000), price: money, test: flag })
+  .refine(c => !c.start || !c.end || c.end > c.start, '結束時間要晚於開始時間')
+const plan = z.object({ name, lessons: z.int('堂數要是整數').min(1, '堂數至少 1 堂').max(1000, '堂數最多 1000 堂'), price: money, test: flag })
+// 生日不能在未來（多留一天，伺服器用 UTC，台灣已經是隔天）
+const birth = date.refine(s => s >= '1900-01-01' && s <= new Date(Date.now() + 86_400_000).toISOString().slice(0, 10), '生日不正確')
+const phone = z.string().trim().max(40, '電話太長').regex(/^(?=.*\d)[\d\s()+#-]*$|^$/, '電話只能有數字、空格和 - + ( ) #').default('')
+const email = z.string().trim().max(120, 'Email 太長').regex(/^[^\s@]+@[^\s@]+\.[^\s@]+$|^$/, 'Email 格式不正確').default('')
 const student = z.object({
-  name, birth: date.or(z.literal('')).default(''), school: str(), note: str(500), active: on, test: flag,
-  parentId: id.or(z.literal('')).default(''), parentName: str(60), parentRel: str(20), parentPhone: str(40), parentLine: str(60), parentEmail: str(120),
+  name, birth: birth.or(z.literal('')).default(''), school: str(), note: str(500), active: on, test: flag,
+  parentId: id.or(z.literal('')).default(''), parentName: str(60), parentRel: str(20), parentPhone: phone, parentLine: str(60), parentEmail: email,
 })
 const payment = z.object({
   studentId: id, kind: z.enum(['pay', 'adjust']), planId: str(80), planName: str(60),
-  lessons: z.int('堂數要是整數').min(-1000).max(1000).refine(n => n !== 0, '堂數不能是 0'), amount: money.default(0), date, method: str(20), note: str(500), test: flag,
+  lessons: z.int('堂數要是整數').min(-1000, '堂數最少 -1000 堂').max(1000, '堂數最多 1000 堂').refine(n => n !== 0, '堂數不能是 0'), amount: money.default(0), date, method: str(20), note: str(500), test: flag,
 }).refine(p => p.kind === 'adjust' || p.lessons > 0, '購買堂數至少 1 堂')
-const session = z.object({ courseId: id, date, studentIds: z.array(id).min(1, '至少要選一位學員').max(500), test: flag })
+// expect：畫面上原本的名單。和資料庫不同代表別的畫面已經改過，擋下以免蓋掉
+const session = z.object({ courseId: id, date, studentIds: z.array(id).min(1, '至少要選一位學員').max(500), expect: z.array(id).max(500).optional(), test: flag })
 const settings = z.object({ team: z.string().trim().min(1, '請填寫球隊名稱').max(40), low: z.int().min(1).max(99), tpl: z.string().trim().min(1, '請填寫通知訊息').max(1000) })
 
 /* ---------- 寫入 ---------- */
@@ -84,6 +90,12 @@ data.get('/data', async c => {
 
 /* ---------- 單筆新增或修改 ---------- */
 const pid = (v: string) => { const r = id.safeParse(v); if (!r.success) throw new Fail(400, '編號格式不正確'); return r.data }
+async function sameRoster(DB: D1Database, team: string, session: string, expect?: string[]) {
+  if (!expect) return
+  const r = await DB.prepare('SELECT student_id FROM attendance WHERE team_id = ? AND session_id = ?').bind(team, session).all<{ student_id: string }>()
+  const key = (a: string[]) => [...new Set(a)].sort().join(',')
+  if (key(r.results.map(x => x.student_id)) !== key(expect)) throw new Fail(409, '這堂課的名單已經被其他畫面更新過了，已重新載入最新名單，請確認後再儲存。')
+}
 
 data.put('/courses/:id', async c => { await upsert(c.env.DB, c.get('user').teamId, 'courses', [courseRow(pid(c.req.param('id')), await body(c, course))]).run(); return c.json({ ok: true }) })
 data.put('/plans/:id', async c => { await upsert(c.env.DB, c.get('user').teamId, 'plans', [planRow(pid(c.req.param('id')), await body(c, plan))]).run(); return c.json({ ok: true }) })
@@ -97,6 +109,7 @@ data.put('/students/:id', async c => {
 data.put('/sessions/:id', async c => {
   const DB = c.env.DB, t = c.get('user').teamId, i = pid(c.req.param('id')), d = await body(c, session)
   if (i !== `${d.courseId}_${d.date}`) throw new Fail(400, '課程與日期對不上')
+  await sameRoster(DB, t, i, d.expect)
   await DB.batch([
     upsert(DB, t, 'sessions', [sessionRow(i, d)]),
     DB.prepare('DELETE FROM attendance WHERE team_id = ? AND session_id = ?').bind(t, i),
@@ -122,8 +135,9 @@ data.delete('/students/:id/notice', async c => {
 /* ---------- 刪除：已有紀錄的學員與課程會被外鍵擋下 ---------- */
 for (const table of ['courses', 'plans', 'students', 'payments', 'sessions'] as const) {
   data.delete(`/${table}/:id`, async c => {
-    const DB = c.env.DB, t = c.get('user').teamId
-    const s = DB.prepare(`DELETE FROM ${table} WHERE team_id = ? AND id = ?`).bind(t, pid(c.req.param('id')))
+    const DB = c.env.DB, t = c.get('user').teamId, i = pid(c.req.param('id')), expect = c.req.query('expect')
+    if (table === 'sessions' && expect !== undefined) await sameRoster(DB, t, i, expect ? expect.split(',') : [])
+    const s = DB.prepare(`DELETE FROM ${table} WHERE team_id = ? AND id = ?`).bind(t, i)
     await DB.batch(table === 'students' ? [s, dropOrphanParents(DB, t)] : [s])
     return c.json({ ok: true })
   })

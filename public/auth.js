@@ -31,9 +31,9 @@ const show = '<label class="show"><input type="checkbox" id="g-show"> 顯示密�
 const pair = field('password', '設定密碼', 'password', 'new-password', '至少 10 個字，可以用一句好記的話') + field('again', '再輸入一次', 'password', 'new-password')
 
 const VIEW = {
-  login: () => ({ t: '教練登入', b: '登入', h: field('account', '帳號', 'text', 'username') + field('password', '密碼', 'password', 'current-password') + show, f: '忘記密碼時，請管理員給你新的設定連結。',
+  login: () => ({ t: '教練登入', b: '登入', alt: ['註冊', 'setup'], h: field('account', '帳號', 'text', 'username') + field('password', '密碼', 'password', 'current-password') + show, f: '忘記密碼時，請管理員給你新的設定連結。',
     async send(v) { if (!v.account || !v.password) throw { message: '請輸入帳號和密碼。' }; await api('POST', '/login', { account: v.account, key: await derive(v.account, v.password) }) } }),
-  setup: () => ({ t: '啟用系統', b: '建立管理員帳號', p: '這個網站還沒有任何帳號。請先建立你自己的管理員帳號，之後就能新增教練。',
+  setup: () => ({ t: '註冊管理員', b: '建立管理員帳號', alt: ['返回登入', 'login'], p: '第一次使用時，用部署時設定的啟用碼建立管理員帳號，之後就能新增教練。教練請向管理員索取設定連結，不用在這裡註冊。',
     h: field('code', '啟用碼', 'password', 'off', '部署時設定的 SETUP_CODE') + field('name', '你的姓名', 'text', 'name') + field('team', '球隊名稱', 'text', 'off') + field('account', '帳號', 'text', 'username', '可以用 Email，或英文加數字') + pair + show,
     async send(v) { const m = badPassword(v.password, v.again, v.account); if (!v.code || !v.name || !v.team || !v.account) throw { message: '每一欄都要填寫。' }; if (m) throw { message: m }
       await api('POST', '/setup', { code: v.code, name: v.name, team: v.team, account: v.account, key: await derive(v.account, v.password) }) } }),
@@ -44,22 +44,26 @@ const VIEW = {
   off: i => ({ t: '連不上系統', b: '再試一次', p: i.message, h: '', async send() {} }),
 }
 
-// 顯示其中一個畫面，完成後 resolve
+// 顯示其中一個畫面，完成後 resolve。右上角的按鈕可以在登入與註冊之間切換
 export function gate(mode, info = {}, message = '') {
-  const v = VIEW[mode](info), f = document.getElementById('gateF')
+  return new Promise(done => draw(mode, info, message, done))
+}
+function draw(mode, info, message, done) {
+  const v = VIEW[mode](info), f = document.getElementById('gateF'), alt = document.getElementById('gateAlt')
   document.getElementById('gate').hidden = false; document.getElementById('app').hidden = true
+  alt.hidden = !v.alt
+  if (v.alt) { alt.textContent = v.alt[0]; alt.onclick = () => draw(v.alt[1], info, '', done) }
   f.innerHTML = `<h1>${esc(v.t)}</h1>${v.p ? `<p>${esc(v.p)}</p>` : ''}${v.h}<p class="err" role="alert"${message ? '' : ' hidden'}>${esc(message)}</p><button class="pri">${v.b}</button>${v.f ? `<small>${v.f}</small>` : ''}`
   if (v.lock) f.elements[v.lock].readOnly = true
   f.querySelector('input:not([readonly])')?.focus()
   const sh = document.getElementById('g-show')
   if (sh) sh.onchange = () => f.querySelectorAll('#g-password,#g-again').forEach(x => { x.type = sh.checked ? 'text' : 'password' })
-  return new Promise(done => {
-    f.onsubmit = async e => {
-      e.preventDefault()
-      const b = f.querySelector('button'), err = f.querySelector('.err'); if (b.disabled) return
-      const d = Object.fromEntries([...f.elements].filter(x => x.name).map(x => [x.name, x.name === 'password' || x.name === 'again' ? x.value : x.value.trim()]))
-      b.disabled = true; b.textContent = '請稍候'; err.hidden = true
-      try { await v.send(d); f.innerHTML = ''; done() } catch (x) { err.hidden = false; err.textContent = x.message || '沒有完成，請再試一次。'; b.disabled = false; b.textContent = v.b }
-    }
-  })
+  f.onsubmit = async e => {
+    e.preventDefault()
+    const b = f.querySelector('button'), err = f.querySelector('.err'); if (b.disabled) return
+    const d = Object.fromEntries([...f.elements].filter(x => x.name).map(x => [x.name, x.name === 'password' || x.name === 'again' ? x.value : x.value.trim()]))
+    b.disabled = true; b.textContent = '請稍候'; err.hidden = true; alt.disabled = true
+    try { await v.send(d); f.innerHTML = ''; alt.hidden = true; done() } catch (x) { err.hidden = false; err.textContent = x.message || '沒有完成，請再試一次。'; b.disabled = false; b.textContent = v.b }
+    alt.disabled = false
+  }
 }

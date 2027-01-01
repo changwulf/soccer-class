@@ -29,30 +29,36 @@ async function load(){
   render();
 }
 async function write(op,path,data){
-  const [c,id]=path.split('/');
+  const [c,id]=path.split('/'), exp=c==='sessions'?real.sessions[id]?.studentIds||[]:null; // 點名：附上畫面上原本的名單，別的畫面改過就會被擋下
   try{
     if(op==='update') data.notice?await api('PUT',`/${path}/notice`,data.notice):await api('DELETE',`/${path}/notice`);
-    else await api(op==='delete'?'DELETE':'PUT','/'+path,op==='delete'?undefined:data);
+    else if(op==='delete') await api('DELETE','/'+path+(exp?'?expect='+encodeURIComponent(exp.join(',')):''));
+    else await api('PUT','/'+path,exp?{...data,expect:exp}:data);
   }catch(e){ throw expired(e) }
   if(c==='students'&&op==='set')return load(); // 兄弟姊妹共用的家長資料也要一起更新
   if(op==='delete')delete real[c][id]; else real[c][id]=op==='update'?{...real[c][id],...data}:data;
   render();
 }
-async function save(op,path,data,msg,undo){ try{ await write(op,path,data); if(msg)toast(msg,undo); return true }catch(e){ if(e?.status!==401)toast(why(e)); return false } }
+const conflict=e=>e?.status===409&&String(e.message).includes('其他畫面');
+async function save(op,path,data,msg,undo){ try{ await write(op,path,data); if(msg)toast(msg,undo); return true }catch(e){ if(conflict(e)){delete drafts[path.split('/')[1]];load()} if(e?.status!==401)toast(why(e)); return false } }
 async function remove(path,msg){ const [c,id]=path.split('/'), old=S()[c][id]; return save('delete',path,null,msg,()=>save('set',path,old,'已復原')) }
 
 /* ---------- 計算 ---------- */
 function calc(){
-  const m={}; for(const id in S().students)m[id]={paid:0,used:0,last:'',plan:null};
-  for(const p of list('payments')){ const k=m[p.studentId]; if(!k)continue; k.paid+=int(p.lessons); if(p.kind!=='adjust'&&p.date>=(k.plan?.date||''))k.plan=p }
-  for(const s of list('sessions'))for(const i of s.studentIds||[]){ const k=m[i]; if(!k)continue; k.used++; if(s.date>k.last)k.last=s.date }
+  // 剩餘堂數算到今天為止：未來日期的繳費與上課，到了那天才計入，和明細的逐筆剩餘一致
+  const m={}, t=today(); for(const id in S().students)m[id]={paid:0,used:0,last:'',plan:null};
+  for(const p of list('payments')){ const k=m[p.studentId]; if(!k)continue; if(p.date<=t)k.paid+=int(p.lessons); if(p.kind!=='adjust'&&p.date>=(k.plan?.date||''))k.plan=p }
+  for(const s of list('sessions'))if(s.date<=t)for(const i of s.studentIds||[]){ const k=m[i]; if(!k)continue; k.used++; if(s.date>k.last)k.last=s.date }
   for(const k of Object.values(m)){ k.left=k.paid-k.used; k.lv=!k.paid&&!k.used?'new':k.left<=0?'r':k.left<=low()?'y':'ok' }
   return m;
 }
 const say=n=>n>0?`剩 ${n} 堂`:n===0?'已用完':`欠 ${-n} 堂`;
 const byName=(a,b)=>String(a.name).localeCompare(String(b.name),'zh-Hant');
 const kids=(on=true)=>list('students').filter(s=>(s.active!==false)===on).sort(byName);
-const courseName=id=>S().courses[id]?.name||'已刪除的課程';
+const dup=(c,n)=>list(c).filter(x=>x.name===n).length>1;
+const sName=s=>!s?'已刪除':dup('students',s.name)?`${s.name}（${s.parentName||s.school||'未填家長'}）`:s.name;
+const cName=c=>dup('courses',c.name)?`${c.name}（${when(c)}）`:c.name;
+const courseName=id=>S().courses[id]?cName(S().courses[id]):'已刪除的課程';
 const byDay=(a,b)=>((a.weekday+6)%7)-((b.weekday+6)%7)||String(a.start||'').localeCompare(b.start||'');
 const when=c=>`每週${WD[c.weekday]??'？'}${c.start?' '+c.start+(c.end?'–'+c.end:''):''}`;
 const planTxt=p=>`${int(p.lessons)} 堂 ${int(p.price).toLocaleString('en-US')} 元`;
@@ -77,7 +83,8 @@ const none=t=>`<li class="none">${t}</li>`;
 const R={
  overview(){
   const m=calc(), ks=kids(), a=ks.map(s=>({s,k:m[s.id]})).sort((x,y)=>(x.k.lv==='new')-(y.k.lv==='new')||x.k.left-y.k.left);
-  const w=a.filter(x=>x.k.lv==='y'||x.k.lv==='r').sort((x,y)=>(y.k.lv==='y')-(x.k.lv==='y')), one=w.filter(x=>x.k.lv==='y').length, out=w.length-one;
+  const gone=kids(false).map(s=>({s,k:m[s.id]})).filter(x=>x.k.left<0); // 已停課但還欠堂，仍要追蹤
+  const w=[...a.filter(x=>x.k.lv==='y'||x.k.lv==='r'),...gone].sort((x,y)=>x.k.left-y.k.left), one=w.filter(x=>x.k.lv==='y').length, out=w.length-one;
   const done=x=>x.s.notice&&x.s.notice.paid===x.k.paid&&x.s.notice.left===x.k.left;
   if(!ready()){ $('ovT').textContent=status==='off'?'目前連不上資料庫':'正在讀取資料'; $('ovS').textContent=''; set('warn',''); set('key',''); set('pitch',status==='off'?'<div class="blank"><p>請檢查網路後再試一次。</p><button data-act="reload">重新讀取</button></div>':''); return }
   const has=c=>list(c).length>0, steps=[['建立課程',has('courses'),'course'],['設定購買方案',has('plans'),'plan'],['新增學員與家長',has('students'),'student'],['記錄第一筆繳費',has('payments'),'payment'],['第一次點名',has('sessions'),'']];
@@ -87,7 +94,7 @@ const R={
   $('ovS').textContent=`今天 ${fd(today())}，`+(td.length?'有 '+td.map(c=>c.name+(c.start?' '+c.start:'')).join('、'):'沒有排課')+(one&&out?`。另有 ${out} 位已用完`:'')+'。';
   set('warn',(setup?`<h2>開始使用</h2><ol class="steps">${steps.map(([t,ok,k])=>`<li${ok?' class="ok"':''}><span>${t}</span>${ok?'<span>完成</span>':k?`<button data-act="form" data-kind="${k}">新增</button>`:'<a class="btn" href="#attendance">點名</a>'}</li>`).join('')}</ol>`:'')
    +(ks.length?`<h2${setup?' style="margin-top:12px"':''}>要通知的家長</h2>`:'')
-   +(w.length?w.sort((x,y)=>!!done(x)-!!done(y)).map(x=>{const{s,k}=x,d=done(x),t=message(s,k),id=esc(s.id);return `<div class="card ${d?'':k.lv}"><div class="hd"><b>${esc(s.name)}</b><span class="num">${say(k.left)}</span></div><p>${esc([s.parentName||'未填家長',s.parentRel,s.parentPhone,s.parentLine&&'LINE：'+s.parentLine].filter(Boolean).join('・'))}</p>${d?`<div class="row" style="margin-top:8px;justify-content:space-between"><p>${fd(s.notice.date)}已通知</p><button data-act="unnotice" data-id="${id}" data-k="u${id}">改回未通知</button></div>`:`<p class="msg">${esc(t)}</p><div class="row"><button data-act="copy" data-id="${id}" data-k="c${id}">複製訊息</button><a class="btn" target="_blank" rel="noopener" href="https://line.me/R/share?text=${encodeURIComponent(t)}" data-k="l${id}">用 LINE 開啟</a><button data-act="notice" data-id="${id}" data-k="n${id}">標記已通知</button></div>`}</div>`}).join(''):ks.length?`<p class="mute">剩 ${low()} 堂以下的學員會出現在這裡。</p>`:''));
+   +(w.length?w.sort((x,y)=>!!done(x)-!!done(y)).map(x=>{const{s,k}=x,d=done(x),t=message(s,k),id=esc(s.id);return `<div class="card ${d?'':k.lv}"><div class="hd"><b>${esc(sName(s))}${s.active===false?'<span class="tag">已停課</span>':''}</b><span class="num">${say(k.left)}</span></div><p>${esc([s.parentName||'未填家長',s.parentRel,s.parentPhone,s.parentLine&&'LINE：'+s.parentLine].filter(Boolean).join('・'))}</p>${d?`<div class="row" style="margin-top:8px;justify-content:space-between"><p>${fd(s.notice.date)}已通知</p><button data-act="unnotice" data-id="${id}" data-k="u${id}">改回未通知</button></div>`:`<p class="msg">${esc(t)}</p><div class="row"><button data-act="copy" data-id="${id}" data-k="c${id}">複製訊息</button><a class="btn" target="_blank" rel="noopener" href="https://line.me/R/share?text=${encodeURIComponent(t)}" data-k="l${id}">用 LINE 開啟</a><button data-act="notice" data-id="${id}" data-k="n${id}">標記已通知</button></div>`}</div>`}).join(''):ks.length?`<p class="mute">剩 ${low()} 堂以下的學員會出現在這裡。</p>`:''));
   set('pitch',a.length?`<ul class="kits">${a.map(({s,k})=>`<li><button data-act="to-ledger" data-id="${esc(s.id)}" data-k="k${esc(s.id)}" aria-label="${esc(s.name)}，${k.lv==='new'?'尚未購課':say(k.left)}，看明細">${shirt(k.left,k.lv)}<span>${esc(s.name)}</span></button></li>`).join('')}</ul>`:'<div class="blank"><p>新增學員後，每個人會是一件球衣，背號就是剩餘堂數。</p><button data-act="seed">載入測試資料</button></div>');
   set('key',a.length?`<span>背號是剩餘堂數</span><span>黃色：剩 ${low()} 堂${low()>1?'以下':''}</span><span>紅色：已用完或欠堂</span>${a.some(x=>x.k.lv==='new')?'<span>虛線：尚未購課</span>':''}`:'');
  },
@@ -95,21 +102,22 @@ const R={
   const cs=list('courses').filter(c=>c.active!==false||c.id===att.course).sort(byDay), d=wd(att.date);
   if(!S().courses[att.course])att.course=(cs.find(c=>c.weekday===d)||cs[0])?.id||'';
   if($('att-date').value!==att.date)$('att-date').value=att.date;
-  set('att-courses',cs.map(c=>`<button data-act="att-course" data-id="${esc(c.id)}" data-k="${esc(c.id)}" aria-pressed="${c.id===att.course}">${esc(c.name)}</button>`).join('')||'<button data-act="form" data-kind="course">先新增一個課程</button>');
+  set('att-courses',cs.map(c=>`<button data-act="att-course" data-id="${esc(c.id)}" data-k="${esc(c.id)}" aria-pressed="${c.id===att.course}">${esc(cName(c))}</button>`).join('')||'<button data-act="form" data-kind="course">先新增一個課程</button>');
   const c=S().courses[att.course], key=att.course+'_'+att.date, old=S().sessions[key], sel=picked(), m=calc(), q=$('att-q').value.trim();
   $('att-hint').textContent=!c?'':`${fd(att.date)}・${when(c)}${c.place?'・'+c.place:''}`+(c.weekday!==d?`。注意：這天不是週${WD[c.weekday]}。`:old?'。這堂課已經點過名，修改後再儲存即可。':'');
-  const all=list('students').filter(s=>s.active!==false||sel.has(s.id)).sort(byName), show=all.filter(s=>!q||String(s.name).includes(q));
-  const base=s=>m[s.id].left+(old?.studentIds?.includes(s.id)?1:0);
-  set('att-kids',show.map(s=>{const b=base(s),on=sel.has(s.id),a=on?b-1:b;return `<button data-act="att-kid" data-id="${esc(s.id)}" data-k="${esc(s.id)}" aria-pressed="${on}"><i></i><span>${esc(s.name)}<small${!on&&a<=0?' class="red"':''}>${on?`${b} → ${a} 堂`:say(a)}</small></span></button>`}).join('')||`<p class="none">${all.length?'找不到這個名字。':'還沒有學員，請先到「學員」新增。'}</p>`);
+  const was=new Set(old?.studentIds||[]); // 修改舊點名時，原名單上的學員（包括已停課的）一直顯示
+  const all=list('students').filter(s=>s.active!==false||sel.has(s.id)||was.has(s.id)).sort(byName), show=all.filter(s=>!q||String(s.name).includes(q));
+  const base=s=>m[s.id].left+(old&&old.date<=today()&&was.has(s.id)?1:0);
+  set('att-kids',show.map(s=>{const b=base(s),on=sel.has(s.id),a=on?b-1:b;return `<button data-act="att-kid" data-id="${esc(s.id)}" data-k="${esc(s.id)}" aria-pressed="${on}"><i></i><span>${esc(sName(s))}<small${!on&&a<=0?' class="red"':''}>${on?`${b} → ${a} 堂`:m[s.id].lv==='new'?'尚未購課':say(a)}</small></span></button>`}).join('')||`<p class="none">${all.length?'找不到這個名字。':'還沒有學員，請先到「學員」新增。'}</p>`);
   const n=[...sel].filter(i=>S().students[i]).length, owe=all.filter(s=>sel.has(s.id)&&base(s)<1);
   $('att-n').textContent=`${n} 位上課`; $('att-s').textContent=owe.length?`堂數不足：${owe.map(s=>s.name).join('、')}`:drafts[key]?'尚未儲存':'';
   $('att-del').hidden=!old; $('att-save').textContent=old?'更新點名':'儲存並扣堂'; $('att-save').disabled=!c||!ready()||(!n&&!old)||busy;
-  set('att-list',list('sessions').sort((a,b)=>a.date<b.date?1:-1).slice(0,40).map(s=>`<li><div class="gr"><b>${fd(s.date)}　${esc(courseName(s.courseId))}</b><p>${(s.studentIds||[]).length} 位：${esc((s.studentIds||[]).map(i=>S().students[i]?.name||'已刪除').join('、'))}</p></div><button data-act="att-open" data-id="${esc(s.id)}" data-k="o${esc(s.id)}">修改</button></li>`).join('')||none('點名儲存後，每次上課的名單會列在這裡。'));
+  set('att-list',list('sessions').sort((a,b)=>a.date<b.date?1:-1).slice(0,40).map(s=>`<li><div class="gr"><b>${fd(s.date)}　${esc(courseName(s.courseId))}</b><p>${(s.studentIds||[]).length} 位：${esc((s.studentIds||[]).map(i=>sName(S().students[i])).join('、'))}</p></div><button data-act="att-open" data-id="${esc(s.id)}" data-k="o${esc(s.id)}">修改</button></li>`).join('')||none('點名儲存後，每次上課的名單會列在這裡。'));
  },
  students(){
-  const m=calc(), q=$('st-q').value.trim().toLowerCase();
+  const norm=x=>String(x).toLowerCase().replace(/[\s\-()]/g,''), m=calc(), q=norm($('st-q').value.trim()); // 電話 0900-000-001 用 0900000001 也找得到
   for(const b of $('st-f').children)b.setAttribute('aria-pressed',b.dataset.v===stF);
-  const a=kids(stF==='on'), sh=a.filter(s=>!q||[s.name,s.parentName,s.parentPhone,s.parentLine,s.school].join(' ').toLowerCase().includes(q));
+  const a=kids(stF==='on'), sh=a.filter(s=>!q||norm([s.name,s.parentName,s.parentPhone,s.parentLine,s.school].join('|')).includes(q));
   set('st-list',sh.map(s=>{const k=m[s.id],id=esc(s.id);return `<li class="${stF}"><div class="gr"><b>${esc(s.name)}</b><span class="tag ${k.lv==='y'||k.lv==='r'?k.lv:''}">${k.lv==='new'?'尚未購課':say(k.left)}</span><p>${esc([age(s.birth),s.school,s.note].filter(Boolean).join('・')||'未填基本資料')}</p></div><div class="gr"><p style="color:var(--ink)">家長：${esc([s.parentName||'未填',s.parentRel].filter(Boolean).join('，'))}</p><p>${esc([s.parentPhone,s.parentLine&&'LINE：'+s.parentLine,s.parentEmail].filter(Boolean).join('・')||'未填聯絡方式')}</p></div><div class="row"><button data-act="form" data-kind="payment" data-sid="${id}" data-k="p${id}">繳費</button><button data-act="to-ledger" data-id="${id}" data-k="l${id}">明細</button><button data-act="form" data-kind="student" data-id="${id}" data-k="e${id}">編輯</button></div></li>`}).join('')||none(a.length?'找不到符合的學員。':stF==='on'?'還沒有學員。按「新增學員」填寫小朋友與家長資料。':'沒有停課的學員。'));
  },
  courses(){
@@ -120,13 +128,13 @@ const R={
   set('pl-list',list('plans').sort((a,b)=>a.lessons-b.lessons).map(p=>`<button data-act="form" data-kind="plan" data-id="${esc(p.id)}" data-k="${esc(p.id)}" aria-label="編輯方案 ${esc(p.name)}"><p>${esc(p.name)}</p><span class="num">${int(p.lessons)} <small>堂</small></span><p>${nt(p.price)}，每堂 ${nt(p.price/Math.max(1,p.lessons))}</p></button>`).join('')||'<p class="mute">還沒有方案。例如「10 堂」對應一個價錢，記錄繳費時就能直接選。</p>');
   const mo=today().slice(0,7), ps=list('payments').sort((a,b)=>a.date<b.date?1:a.date>b.date?-1:0);
   $('pay-sum').textContent=`本月收款 ${nt(ps.filter(p=>p.kind!=='adjust'&&String(p.date).startsWith(mo)).reduce((t,p)=>t+int(p.amount),0))}`;
-  set('pay-list',ps.slice(0,100).map(p=>{const j=p.kind==='adjust',n=int(p.lessons);return `<li><div class="gr"><b>${esc(S().students[p.studentId]?.name||'已刪除')}</b><p>${esc([fd(p.date),j?'堂數調整':p.planName,p.method,p.note].filter(Boolean).join('・'))}</p></div><span class="num" style="font-size:20px">${n>0?'+':''}${n} 堂${j?'':'　'+nt(p.amount)}</span><button data-act="form" data-kind="${j?'adjust':'payment'}" data-id="${esc(p.id)}">編輯</button></li>`}).join('')||none('還沒有繳費紀錄。'));
+  set('pay-list',ps.slice(0,100).map(p=>{const j=p.kind==='adjust',n=int(p.lessons);return `<li><div class="gr"><b>${esc(sName(S().students[p.studentId]))}</b><p>${esc([fd(p.date),j?'堂數調整':p.planName,p.method,p.note].filter(Boolean).join('・'))}</p></div><span class="num" style="font-size:20px">${n>0?'+':''}${n} 堂${j?'':'　'+nt(p.amount)}</span><button data-act="form" data-kind="${j?'adjust':'payment'}" data-id="${esc(p.id)}">編輯</button></li>`}).join('')||none('還沒有繳費紀錄。'));
  },
  ledger(){
-  const cur=$('lg-st').dataset.v||''; set('lg-st','<option value="">全部學員</option>'+list('students').sort(byName).map(s=>`<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('')); $('lg-st').value=S().students[cur]?cur:'';
+  const cur=$('lg-st').dataset.v||''; set('lg-st','<option value="">全部學員</option>'+list('students').sort(byName).map(s=>`<option value="${esc(s.id)}">${esc(sName(s))}</option>`).join('')); $('lg-st').value=S().students[cur]?cur:'';
   const rows=lgRows(), sid=$('lg-st').value, plus=rows.filter(e=>e.n>0).reduce((t,e)=>t+e.n,0), use=rows.filter(e=>e.type==='use').length, amt=rows.reduce((t,e)=>t+(e.amt||0),0);
   set('lg-sum',`<div>增加堂數<span class="num">${plus}</span></div><div>上課扣堂<span class="num">${use}</span></div><div>繳費金額<span class="num">${nt(amt)}</span></div>${sid?`<div>目前剩餘<span class="num">${calc()[sid].left}</span></div>`:''}`);
-  set('lg-b',rows.slice(0,lgN).map(e=>`<tr><td>${fd(e.date)}</td><td>${esc(S().students[e.sid]?.name||'已刪除')}</td><td>${esc(e.label+(e.more?'：'+e.more:''))}</td><td class="n${e.n>0?' plus':''}">${e.n>0?'+':''}${e.n}</td><td class="n">${e.amt==null?'':nt(e.amt)}</td><td class="n">${e.bal}</td></tr>`).join(''));
+  set('lg-b',rows.slice(0,lgN).map(e=>`<tr><td>${fd(e.date)}</td><td>${esc(sName(S().students[e.sid]))}</td><td>${esc(e.label+(e.more?'：'+e.more:''))}</td><td class="n${e.n>0?' plus':''}">${e.n>0?'+':''}${e.n}</td><td class="n">${e.amt==null?'':nt(e.amt)}</td><td class="n">${e.bal}</td></tr>`).join(''));
   $('lg').hidden=!rows.length; $('lg-0').hidden=!!rows.length; $('lg-0').textContent='沒有符合的紀錄。繳費和點名之後，每一筆增減都會列在這裡。'; $('lg-more').hidden=rows.length<=lgN;
  }
 };
@@ -152,21 +160,25 @@ function go(v){ if(location.hash==='#'+v)route(); else location.hash=v }
 let tt; function toast(t,undo){ $('toastT').textContent=t; $('toastB').hidden=!undo; $('toastB').onclick=()=>{$('toast').hidden=true;undo()}; $('toast').hidden=false; clearTimeout(tt); tt=setTimeout(()=>$('toast').hidden=true,undo?8000:4500) }
 
 /* ---------- 表單 ---------- */
-const studentOpts=cur=>list('students').filter(s=>s.active!==false||s.id===cur).sort(byName).map(s=>[s.id,s.name]);
+const studentOpts=cur=>list('students').filter(s=>s.active!==false||s.id===cur).sort(byName).map(s=>[s.id,sName(s)]);
 const lastPlan=sid=>{const p=calc()[sid]?.plan;return p&&S().plans[p.planId]?p.planId:list('plans').sort((a,b)=>a.lessons-b.lessons)[0]?.id||''};
 const F={
- course:{col:'courses',t:'課程',fields:()=>[['name','課程名稱',{req:1,ph:'例如：週二班'}],['weekday','每週幾上課',{half:1,opts:[1,2,3,4,5,6,0].map(i=>[i,'週'+WD[i]])}],['place','地點',{half:1}],['start','開始時間',{type:'time',half:1}],['end','結束時間',{type:'time',half:1}],['note','備註',{}],['active','狀態',{opts:[['1','開課中'],['0','已停開']]}]],
+ course:{col:'courses',t:'課程',fields:()=>[['name','課程名稱',{req:1,len:60,ph:'例如：週二班'}],['weekday','每週幾上課',{half:1,opts:[1,2,3,4,5,6,0].map(i=>[i,'週'+WD[i]])}],['place','地點',{half:1,len:200}],['start','開始時間',{type:'time',half:1}],['end','結束時間',{type:'time',half:1}],['note','備註',{len:500}],['active','狀態',{opts:[['1','開課中'],['0','已停開']]}]],
   def:()=>({weekday:2,active:'1'}),load:d=>({...d,active:d.active===false?'0':'1'}),out:v=>({...v,weekday:int(v.weekday),active:v.active!=='0'}),
+  check:v=>v.start&&v.end&&v.end<=v.start&&['end','結束時間要晚於開始時間。'],
   lock:id=>list('sessions').some(s=>s.courseId===id)&&'這門課已有上課紀錄，不能刪除，可以把狀態改成「已停開」。'},
- student:{col:'students',t:'學員',fields:()=>[['name','小朋友姓名',{req:1,half:1}],['birth','生日',{type:'date',half:1}],['school','學校／年級',{half:1}],['active','狀態',{half:1,opts:[['1','上課中'],['0','已停課']]}],['note','備註',{ph:'例如：過敏、慣用腳、球衣尺寸'}],['#','家長資料'],['parentId','家長',{opts:[['','新增家長'],...parents().map(p=>[p.id,`${p.name||'未填姓名'}（${p.kids.join('、')}的家長）`])],hint:'兄弟姊妹可以選同一位家長，修改時會一起更新。'}],['parentName','家長姓名／稱呼',{half:1,ph:'例如：王媽媽'}],['parentRel','關係',{half:1,ph:'例如：母親'}],['parentPhone','電話',{type:'tel',half:1}],['parentLine','LINE 名稱或 ID',{half:1}],['parentEmail','Email',{type:'email'}]],
+ student:{col:'students',t:'學員',fields:()=>[['name','小朋友姓名',{req:1,half:1,len:60}],['birth','生日',{type:'date',half:1}],['school','學校／年級',{half:1,len:200}],['active','狀態',{half:1,opts:[['1','上課中'],['0','已停課']]}],['note','備註',{len:500,ph:'例如：過敏、慣用腳、球衣尺寸'}],['#','家長資料'],['parentId','家長',{opts:[['','新增家長'],...parents().map(p=>[p.id,`${p.name||'未填姓名'}（${p.kids.join('、')}的家長）`])],hint:'兄弟姊妹可以選同一位家長，修改時會一起更新。'}],['parentName','家長姓名／稱呼',{half:1,len:60,ph:'例如：王媽媽'}],['parentRel','關係',{half:1,len:20,ph:'例如：母親'}],['parentPhone','電話',{type:'tel',half:1,len:40}],['parentLine','LINE 名稱或 ID',{half:1,len:60}],['parentEmail','Email',{type:'email',len:120}]],
   def:()=>({active:'1'}),load:d=>({...d,active:d.active===false?'0':'1'}),out:v=>({...v,active:v.active!=='0'}),
+  check:v=>v.birth&&(v.birth>today()||v.birth<'1900-01-01')&&['birth','生日不正確，不能在未來。']
+   ||v.parentPhone&&!/^(?=.*\d)[\d\s()+#-]*$/.test(v.parentPhone)&&['parentPhone','電話只能有數字、空格和 - + ( ) #。']
+   ||v.parentEmail&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v.parentEmail)&&['parentEmail','Email 格式不正確，例如 name@example.com。'],
   lock:id=>(list('payments').some(p=>p.studentId===id)||list('sessions').some(s=>(s.studentIds||[]).includes(id)))&&'這位學員已有繳費或上課紀錄，不能刪除，可以把狀態改成「已停課」。'},
- plan:{col:'plans',t:'購買方案',fields:()=>[['name','方案名稱',{req:1,ph:'例如：10 堂方案'}],['lessons','堂數',{type:'number',min:1,req:1,half:1}],['price','價錢（NT$）',{type:'number',min:0,req:1,half:1}]],def:()=>({}),out:v=>({...v,lessons:int(v.lessons),price:int(v.price)}),foot:'修改方案不會影響已經記錄的繳費。'},
- payment:{col:'payments',t:'繳費',fields:d=>[['studentId','學員',{req:1,opts:[['','請選擇'],...studentOpts(d.studentId)]}],['planId','購買方案',{opts:[...list('plans').sort((a,b)=>a.lessons-b.lessons).map(p=>[p.id,`${p.name}（${planTxt(p)}）`]),['','自訂堂數與金額']]}],['lessons','購買堂數',{type:'number',min:1,req:1,half:1}],['amount','金額（NT$）',{type:'number',min:0,req:1,half:1}],['date','繳費日期',{type:'date',req:1,half:1}],['method','付款方式',{half:1,opts:['現金','轉帳','LINE Pay','其他'].map(x=>[x,x])}],['note','備註',{}]],
+ plan:{col:'plans',t:'購買方案',fields:()=>[['name','方案名稱',{req:1,len:60,ph:'例如：10 堂方案'}],['lessons','堂數',{type:'number',min:1,max:1000,req:1,half:1}],['price','價錢（NT$）',{type:'number',min:0,max:10000000,req:1,half:1}]],def:()=>({}),out:v=>({...v,lessons:int(v.lessons),price:int(v.price)}),foot:'修改方案不會影響已經記錄的繳費。'},
+ payment:{col:'payments',t:'繳費',fields:d=>[['studentId','學員',{req:1,opts:[['','請選擇'],...studentOpts(d.studentId)]}],['planId','購買方案',{opts:[...list('plans').sort((a,b)=>a.lessons-b.lessons).map(p=>[p.id,`${p.name}（${planTxt(p)}）`]),['','自訂堂數與金額']]}],['lessons','購買堂數',{type:'number',min:1,max:1000,req:1,half:1}],['amount','金額（NT$）',{type:'number',min:0,max:10000000,req:1,half:1}],['date','繳費日期',{type:'date',req:1,half:1}],['method','付款方式',{half:1,opts:['現金','轉帳','LINE Pay','其他'].map(x=>[x,x])}],['note','備註',{len:500}]],
   def:sid=>({studentId:sid||'',planId:lastPlan(sid),date:today(),method:'現金',...fill(lastPlan(sid))}),load:d=>({...d,planId:S().plans[d.planId]?d.planId:''}),
-  out:v=>({...v,kind:'pay',lessons:int(v.lessons),amount:int(v.amount),planName:S().plans[v.planId]?.name||'自訂'}),done:v=>`已記錄，${S().students[v.studentId]?.name}增加 ${v.lessons} 堂`},
- adjust:{col:'payments',t:'堂數調整',fields:d=>[['studentId','學員',{req:1,opts:[['','請選擇'],...studentOpts(d.studentId)]}],['lessons','增減堂數',{type:'number',req:1,nz:1,half:1,hint:'扣除請填負數，例如 -1'}],['date','日期',{type:'date',req:1,half:1}],['note','原因',{ph:'例如：開始使用前剩餘的堂數、補課、退費'}]],def:sid=>({studentId:sid||'',date:today()}),out:v=>({...v,kind:'adjust',lessons:int(v.lessons)})},
- cfg:{col:'settings',one:1,t:'通知設定',fields:()=>[['team','球隊或課程名稱',{ph:'足球課管理'}],['low','剩幾堂時提醒',{type:'number',min:1,req:1}],['tpl','通知訊息',{area:1,req:1,hint:'{家長}、{學員}、{堂數}、{方案} 會自動換成每位學員的資料。'}]],def:()=>({low:1,tpl:TPL}),load:d=>({low:1,tpl:TPL,...d}),out:v=>({...v,low:Math.max(1,int(v.low))})}
+  out:(v,old)=>({...v,kind:'pay',lessons:int(v.lessons),amount:int(v.amount),planName:old?.planName&&v.planId===form.plan0?old.planName:S().plans[v.planId]?.name||'自訂'}),done:v=>`已記錄，${S().students[v.studentId]?.name}增加 ${v.lessons} 堂`},
+ adjust:{col:'payments',t:'堂數調整',fields:d=>[['studentId','學員',{req:1,opts:[['','請選擇'],...studentOpts(d.studentId)]}],['lessons','增減堂數',{type:'number',req:1,nz:1,min:-1000,max:1000,half:1,hint:'扣除請填負數，例如 -1'}],['date','日期',{type:'date',req:1,half:1}],['note','原因',{len:500,ph:'例如：開始使用前剩餘的堂數、補課、退費'}]],def:sid=>({studentId:sid||'',date:today()}),out:v=>({...v,kind:'adjust',lessons:int(v.lessons)})},
+ cfg:{col:'settings',one:1,t:'通知設定',fields:()=>[['team','球隊或課程名稱',{len:40,ph:'足球課管理'}],['low','剩幾堂時提醒',{type:'number',min:1,max:99,req:1}],['tpl','通知訊息',{area:1,req:1,len:1000,hint:'{家長}、{學員}、{堂數}、{方案} 會自動換成每位學員的資料。'}]],def:()=>({low:1,tpl:TPL}),load:d=>({low:1,tpl:TPL,...d}),out:v=>({...v,low:Math.max(1,int(v.low))})}
 };
 F.coach={t:'教練',fields:()=>[['name','教練姓名',{req:1,half:1}],['account','帳號',{req:1,half:1,ph:'coach.wang 或 Email'}],['teamId','球隊',{opts:[['','建立新球隊'],...(users?.teams||[]).map(t=>[t.id,t.name+'（共用這隊的資料）'])],hint:'每個球隊的學員和紀錄各自分開。選現有球隊，就會和該隊的教練共用資料。'}],['teamName','新球隊名稱',{ph:'選擇現有球隊時不用填'}]],def:()=>({}),out:v=>v,
   async send(v){ if(!v.teamId&&!v.teamName)throw {message:'請填寫新球隊名稱。'}; const r=await api('POST','/admin/users',v); showLink(v.name,v.account,r); loadUsers() }};
@@ -182,23 +194,47 @@ function openForm(kind,id,sid,vals){
   const f=F[kind]; if(f.one)id='main'; const old=f.col&&S()[f.col][id];
   if((kind==='payment'||kind==='adjust')&&!old&&!kids().length)return toast('請先新增學員。');
   const d=vals||(old?(f.load||(x=>x))(old):f.def(sid)), lock=old&&!f.one&&f.lock?.(id);
-  form={kind,id:id||null};
+  form={kind,id:id||null,plan0:d.planId};
   $('dlgF').innerHTML=`<h2 id="dlgT">${f.one?'':old?'編輯':'新增'}${f.t}</h2>`+f.fields(d).map(([n,l,o={}])=>{ if(n==='#')return `<h3>${l}</h3>`; const v=d[n]??'',i=`id="f-${n}" name="${n}"`;
     return `<div${o.half?' class="half"':''}><label for="f-${n}">${l}</label>${o.opts?`<select ${i}>${o.opts.map(([a,b])=>`<option value="${esc(a)}"${String(a)===String(v)?' selected':''}>${esc(b)}</option>`).join('')}</select>`:o.area?`<textarea ${i} rows="5">${esc(v)}</textarea>`:`<input ${i} type="${o.type||'text'}" value="${esc(v)}" placeholder="${esc(o.ph||'')}" autocomplete="off"${o.type==='number'?' step="1" inputmode="'+(o.nz?'text':'numeric')+'"':''}>`}${o.hint?`<small>${o.hint}</small>`:''}</div>`}).join('')
     +`${lock||f.foot&&old?`<small>${lock||f.foot}</small>`:''}<p id="dlgE" role="alert" hidden></p><div class="act">${old&&!f.one&&!lock?'<button type="button" class="red" data-act="del">刪除</button>':''}<button type="button" data-act="close">取消</button><button class="pri" id="dlgS">儲存</button></div>`;
-  if(!$('dlg').open)$('dlg').showModal(); if(!old&&!vals)$('dlgF').querySelector('input,select')?.focus();
+  if(!$('dlg').open)$('dlg').showModal(); $('dlg').scrollTop=0; if(!old&&!vals)$('dlgF').querySelector('input,select')?.focus({preventScroll:true});
+  form.init=JSON.stringify(formVals());
 }
 const formVals=()=>Object.fromEntries([...$('dlgF').elements].filter(e=>e.name).map(e=>[e.name,e.value.trim()]));
+// 有改過內容時，按 Esc 或「取消」要先確認
+const discard=()=>form?.init==null||JSON.stringify(formVals())===form.init||confirm('有尚未儲存的內容，確定要捨棄嗎？');
+$('dlg').addEventListener('cancel',e=>{ if(!discard())e.preventDefault() });
 $('dlg').addEventListener('close',()=>{form=null});
+// BUG-15：改了堂數或金額，和方案不同時自動切成「自訂堂數與金額」
+$('dlgF').addEventListener('input',e=>{ if(form?.kind!=='payment'||!['lessons','amount'].includes(e.target.name))return; const g=n=>$('f-'+n), p=S().plans[g('planId').value];
+  if(p&&(int(g('lessons').value)!==p.lessons||int(g('amount').value)!==p.price))g('planId').value='' });
 $('dlgF').addEventListener('change',e=>{ if(form?.kind==='student'&&e.target.name==='parentId'){ const s=parents().find(p=>p.id===e.target.value)?.s; for(const n of['parentName','parentRel','parentPhone','parentLine','parentEmail'])$('f-'+n).value=s&&n!=='parentRel'?s[n]||'':''; if(s)$('f-parentRel').value=s.parentRel||'' }
   if(form?.kind!=='payment')return; const g=n=>$('f-'+n), p=pid=>{const x=fill(pid);if(x.lessons){g('lessons').value=x.lessons;g('amount').value=x.amount}};
   if(e.target.name==='planId')p(e.target.value); if(e.target.name==='studentId'&&!form.id){g('planId').value=lastPlan(e.target.value);p(g('planId').value)} });
+const fieldError=(f,v)=>{
+  for(const [n,l,o={}] of f.fields(v)){ if(n==='#')continue; const x=v[n], nv=Number(x);
+    if(o.req&&x==='')return [n,`請填寫「${l}」。`];
+    if(o.len&&x.length>o.len)return [n,`「${l}」太長了，最多 ${o.len} 個字，目前 ${x.length} 個字。`];
+    if(o.type!=='number'||x==='')continue;
+    if(!Number.isInteger(nv))return [n,`「${l}」要是整數。`];
+    if(o.nz&&nv===0)return [n,`「${l}」不能是 0。`];
+    if(o.min!=null&&nv<o.min||o.max!=null&&nv>o.max)return [n,`「${l}」${o.max==null?`不能小於 ${o.min}`:o.min==null?`不能大於 ${o.max}`:`要在 ${o.min} 到 ${o.max} 之間`}。`];
+  }
+  return f.check?.(v)||null;
+};
+// 欄位的錯誤直接顯示在該欄下方；伺服器的錯誤顯示在按鈕上方。兩者都會捲到看得見的位置
+const formError=(m,n)=>{ const e=$('dlgE'), x=n&&$('f-'+n); e.hidden=false; e.textContent=m;
+  if(x){ x.parentElement.after(e); x.focus({preventScroll:true}) } else $('dlgF').querySelector('.act').before(e);
+  e.scrollIntoView({block:'nearest'}); x?.scrollIntoView({block:'nearest'}) };
 $('dlgF').addEventListener('submit',async e=>{ e.preventDefault(); if(!form||$('dlgS').disabled)return; if(form.kind==='clear')return wipe(); const {kind,id}=form,f=F[kind],v=formVals();
-  const bad=f.fields(v).find(([n,l,o={}])=>n!=='#'&&(o.req&&v[n]===''||o.type==='number'&&v[n]!==''&&(!Number.isInteger(Number(v[n]))||o.min!=null&&Number(v[n])<o.min||o.nz&&Number(v[n])===0)));
-  if(bad){ $('dlgE').hidden=false; $('dlgE').textContent=v[bad[0]]===''?`請填寫「${bad[1]}」。`:`「${bad[1]}」的數字不正確。`; $('f-'+bad[0]).focus(); return }
-  const out=f.out(v), old=f.col&&S()[f.col][id], btn=$('dlgS'); btn.disabled=true;
+  const bad=fieldError(f,v); if(bad)return formError(bad[1],bad[0]);
+  const twin=(kind==='student'||kind==='course')&&list(f.col).find(x=>x.id!==id&&x.name===v.name);
+  if(twin&&!confirm(`已經有同名的${f.t}「${v.name}」，確定還要儲存嗎？\n同名時會加上${kind==='student'?'家長姓名':'上課時間'}來區分。`))return;
+  if((kind==='payment'||kind==='adjust')&&v.date>today()&&!confirm(`日期 ${fd(v.date)} 在未來，確定要儲存嗎？\n未來日期的堂數要到那天才會計入剩餘堂數。`))return;
+  const old=f.col&&S()[f.col][id], out=f.out(v,old), btn=$('dlgS'); btn.disabled=true;
   try{ if(f.send)return await f.send(out); await write('set',f.col+'/'+(id||uid()),{...old,...out}); $('dlg').close(); toast(!old&&f.done?f.done(out):'已儲存') }
-  catch(x){ $('dlgE').hidden=false; $('dlgE').textContent=why(x) } finally{ btn.disabled=false } });
+  catch(x){ formError(why(x)) } finally{ btn.disabled=false } });
 
 async function wipe(){
   $('dlgS').disabled=true; $('dlgS').textContent='清除中';
@@ -212,7 +248,7 @@ async function loadUsers(){ if(!me?.isAdmin)return; try{ users=await api('GET','
 const cell=v=>{let s=String(v??'');if(typeof v!=='number'&&/^[=+\-@\t]/.test(s))s="'"+s;return /[",\n]/.test(s)?`"${s.replaceAll('"','""')}"`:s};
 function csv(name,rows){ const a=document.createElement('a'); a.href=URL.createObjectURL(new Blob(['\ufeff'+rows.map(r=>r.map(cell).join(',')).join('\r\n')],{type:'text/csv'})); a.download=name; a.click(); setTimeout(()=>URL.revokeObjectURL(a.href),5000) }
 const A={
- form:b=>openForm(b.dataset.kind,b.dataset.id,b.dataset.sid), close:()=>$('dlg').close(),
+ form:b=>openForm(b.dataset.kind,b.dataset.id,b.dataset.sid), close:()=>{ if(discard())$('dlg').close() },
  async del(){ const {kind,id}=form, f=F[kind]; if(await remove(f.col+'/'+id,`已刪除${f.t}`))$('dlg').close() },
  reload(){ status='load'; render(); load() },
  async seed(b){ b.disabled=true; b.textContent='載入中'; try{ await api('POST','/import',sample()); reset(); await load(); toast('測試資料已載入，測完可以一次清除') }catch(e){ expired(e); toast(why(e)); b.disabled=false; b.textContent='載入測試資料' } },
@@ -230,7 +266,9 @@ const A={
  'att-kid'(b){ const k=att.course+'_'+att.date,s=new Set(picked()),i=b.dataset.id; s.has(i)?s.delete(i):s.add(i); drafts[k]=s; render() },
  'att-clear'(){ drafts[att.course+'_'+att.date]=new Set(); render() },
  'att-last'(){ const p=list('sessions').filter(s=>s.courseId===att.course&&s.date<att.date).sort((a,b)=>a.date<b.date?1:-1)[0]; if(!p)return toast('這門課還沒有更早的上課紀錄。'); drafts[att.course+'_'+att.date]=new Set((p.studentIds||[]).filter(i=>S().students[i]&&S().students[i].active!==false)); render(); toast(`已帶入 ${fd(p.date)} 的名單`) },
- async 'att-save'(){ const k=att.course+'_'+att.date, old=S().sessions[k], ids=[...picked()].filter(i=>S().students[i]); if(busy)return; if(!ids.length)return old?A['att-del']():0; busy=true; render();
+ async 'att-save'(){ const k=att.course+'_'+att.date, old=S().sessions[k], ids=[...picked()].filter(i=>S().students[i]); if(busy)return; if(!ids.length)return old?A['att-del']():0;
+   if(att.date>today()&&!confirm(`上課日期 ${fd(att.date)} 在未來，確定要儲存嗎？\n未來日期的上課要到那天才會扣堂。`))return;
+   busy=true; render();
    const ok=await save('set','sessions/'+k,{...old,courseId:att.course,date:att.date,studentIds:ids}); busy=false; if(ok)delete drafts[k]; render();
    if(ok){ const m=calc(),w=ids.filter(i=>m[i]&&m[i].lv==='y').length; toast(`已記錄 ${ids.length} 位上課`+(w?`，其中 ${w} 位剩 ${low()} 堂${low()>1?'以下':''}`:'')) } },
  async 'att-del'(){ const k=att.course+'_'+att.date; if(await remove('sessions/'+k,'已刪除這次上課，堂數已加回')){delete drafts[k];render()} },
@@ -286,7 +324,7 @@ async function boot(){
   for(;;){
     let r; try{ r=await api('GET','/me') }catch(e){ await gate('off',e); continue }
     if(r.user)return enter(r.user);
-    await gate(r.setup?'setup':'login');
+    await gate('login');
   }
 }
 // 換裝置或切回分頁時，更新成最新資料
