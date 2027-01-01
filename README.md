@@ -2,6 +2,8 @@
 
 教練用的課程、學員、點名扣堂與繳費系統，跑在 Cloudflare Workers + D1。
 
+**操作教學影片：**[查看教學影片](https://drive.google.com/file/d/1i7DRDXYro2ig8unOducNCseG14tUzaah/view?usp=sharing)
+
 ## 第一次部署（約 7 個指令）
 
 需要：Cloudflare 帳號（免費方案即可）、[Node.js 22 以上](https://nodejs.org)。在這個資料夾開啟終端機：
