@@ -67,11 +67,14 @@ async function startLogin(c: Ctx, userId: string) {
   ])
   putCookie(c, t)
 }
-const putCookie = (c: Ctx, t: string) => setCookie(c, COOKIE, t, { path: '/', secure: true, httpOnly: true, sameSite: 'Lax', maxAge: LOGIN_DAYS * 86400 })
+// 正式網站一律 https，用 __Host- + Secure。只有本機 http://localhost 例外：Safari 不會存 http 下的 Secure cookie
+const isLocalHttp = (c: Ctx) => { const u = new URL(c.req.url); return u.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(u.hostname) }
+const cookieOf = (c: Ctx) => (isLocalHttp(c) ? { name: 'sid', secure: false } : { name: COOKIE, secure: true })
+const putCookie = (c: Ctx, t: string) => { const k = cookieOf(c); setCookie(c, k.name, t, { path: '/', secure: k.secure, httpOnly: true, sameSite: 'Lax', maxAge: LOGIN_DAYS * 86400 }) }
 
 type UserRow = { id: string; team_id: string; account: string; name: string; is_admin: number; expires_at: number }
 async function currentUser(c: Ctx): Promise<User | null> {
-  const t = getCookie(c, COOKIE)
+  const t = getCookie(c, cookieOf(c).name)
   if (!t || !/^[0-9a-f]{64}$/.test(t)) return null
   const h = await sha(t), now = Date.now()
   const u = await c.env.DB.prepare(
@@ -164,9 +167,9 @@ auth.post('/login', async c => {
 })
 
 auth.post('/logout', async c => {
-  const t = getCookie(c, COOKIE)
+  const k = cookieOf(c), t = getCookie(c, k.name)
   if (t) await c.env.DB.prepare('DELETE FROM logins WHERE token_hash = ?').bind(await sha(t)).run()
-  deleteCookie(c, COOKIE, { path: '/', secure: true })
+  deleteCookie(c, k.name, { path: '/', secure: k.secure })
   return c.json({ ok: true })
 })
 

@@ -39,7 +39,8 @@ try {
   is('未登入不能讀資料', await X('GET', '/data'), 401)
   is('啟用碼錯誤', await A('POST', '/setup', { code: 'wrong', account: 'wulf', name: 'W', team: '狼隊', key: pw('a') }), 403)
   is('啟用', await A('POST', '/setup', { code: CODE, account: 'Wulf', name: 'Wulf', team: '狼隊', key: pw('a') }), 200)
-  ok('Cookie 有 HttpOnly、Secure、SameSite', /^__Host-sid=.*HttpOnly/i.test(A.raw) && /Secure/i.test(A.raw) && /SameSite=Lax/i.test(A.raw), A.raw)
+  // 測試跑在 http://localhost，拿到的是本機版 cookie；正式網站（https）是 __Host-sid 加 Secure，見 src/auth.ts 的 cookieOf
+  ok('Cookie 有 HttpOnly、SameSite（本機版不帶 Secure）', /^sid=.*HttpOnly/i.test(A.raw) && !/Secure/i.test(A.raw) && /SameSite=Lax/i.test(A.raw), A.raw)
   is('不能啟用第二次', await X('POST', '/setup', { code: CODE, account: 'evil', name: 'E', team: 'E', key: pw('e') }), 409)
   ok('第二次啟用沒有留下資料', sql('SELECT (SELECT COUNT(*) FROM teams) t, (SELECT COUNT(*) FROM users) u')[0].t === 1)
 
